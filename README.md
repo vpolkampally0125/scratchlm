@@ -1,50 +1,86 @@
-# CS336 Spring 2025 Assignment 1: Basics
+# scratchlm
 
-For a full description of the assignment, see the assignment handout at
-[cs336_assignment1_basics.pdf](./cs336_assignment1_basics.pdf)
+A decoder-only Transformer language model and everything around it, written from scratch in PyTorch: BPE tokenizer, model, optimizer, training loop and text generation. The only pieces taken from libraries are tensor primitives like `torch.Tensor` and `nn.Parameter`.
 
-If you see any issues with the assignment handout or code, please feel free to
-raise a GitHub issue or open a pull request with a fix.
+Built from the Stanford CS336 (Spring 2025) Assignment 1 handout: [cs336_assignment1_basics.pdf](./cs336_assignment1_basics.pdf).
+
+## What's in here
+
+All code is in `cs336_basics/`.
+
+| Area | Files |
+| --- | --- |
+| Tokenizer | `train_bpe.py` (byte-level BPE training), `tokenizer.py` (encode/decode) |
+| Model | `linear.py`, `embedding.py`, `rmsnorm.py`, `rope.py`, `swiglu.py`, `softmax.py`, `scaled_dot_product.py`, `multihead.py`, `transformer_block.py`, `transformer_lm.py` |
+| Training | `cross_entropy.py`, `sgd.py`, `adamw.py`, `scheduler.py` (warmup + cosine), `clipping.py`, `data_loading.py`, `checkpoint.py`, `training.py` |
+| Generation | `decode.py` (temperature, top-p, stops at `<|endoftext|>`) |
+| Experiments | `experiment_logger.py`, `plot_runs.py`, `../sweep.py` (learning-rate sweeps) |
+
+The model is pre-norm, with RMSNorm, rotary position embeddings and SwiGLU feed-forward layers.
 
 ## Setup
 
-### Environment
-We manage our environments with `uv` to ensure reproducibility, portability, and ease of use.
-Install `uv` [here](https://github.com/astral-sh/uv#installation) (recommended), or run `pip install uv`/`brew install uv`.
-We recommend reading a bit about managing projects in `uv` [here](https://docs.astral.sh/uv/guides/projects/#managing-dependencies) (you will not regret it!).
-
-You can now run any code in the repo using
-```sh
-uv run <python_file_path>
-```
-and the environment will be automatically solved and activated when necessary.
-
-### Run unit tests
-
+Requires Python 3.12+ and [uv](https://github.com/astral-sh/uv).
 
 ```sh
 uv run pytest
 ```
 
-Initially, all tests should fail with `NotImplementedError`s.
-To connect your implementation to the tests, complete the
-functions in [./tests/adapters.py](./tests/adapters.py).
+Download the data (TinyStories and a sample of OpenWebText):
 
-### Download data
-Download the TinyStories data and a subsample of OpenWebText
-
-``` sh
-mkdir -p data
-cd data
-
+```sh
+mkdir -p data && cd data
 wget https://huggingface.co/datasets/roneneldan/TinyStories/resolve/main/TinyStoriesV2-GPT4-train.txt
 wget https://huggingface.co/datasets/roneneldan/TinyStories/resolve/main/TinyStoriesV2-GPT4-valid.txt
-
 wget https://huggingface.co/datasets/stanford-cs336/owt-sample/resolve/main/owt_train.txt.gz
-gunzip owt_train.txt.gz
 wget https://huggingface.co/datasets/stanford-cs336/owt-sample/resolve/main/owt_valid.txt.gz
-gunzip owt_valid.txt.gz
-
+gunzip owt_*.gz
 cd ..
 ```
 
+## Usage
+
+**1. Train a tokenizer.** `run_train_bpe.py` has the input file and vocab size hardcoded at the top, so edit those first, then:
+
+```sh
+uv run python -m cs336_basics.run_train_bpe
+```
+
+This writes the vocab and merges as pickle files.
+
+**2. Encode the dataset** into a NumPy array of token IDs:
+
+```sh
+uv run python -m cs336_basics.encode_dataset data/TinyStoriesV2-GPT4-train.txt train.npy \
+    --vocab tiny_stories_vocab.pkl --merges tiny_stories_merges.pkl
+```
+
+**3. Train.**
+
+```sh
+uv run python -m cs336_basics.training \
+    --train-data train.npy --val-data val.npy --vocab-size 10000 \
+    --checkpoint-path ckpt/run.pt --run-name baseline
+```
+
+Metrics go to `runs/<run-name>/metrics.jsonl`. Add `--resume` to continue a run, `--compile` for `torch.compile`, and `--wandb-project` to also log to Weights & Biases. See `--help` for the model and optimizer flags.
+
+**4. Generate.**
+
+```sh
+uv run python cs336_basics/decode.py --checkpoint ckpt/run.pt \
+    --vocab tiny_stories_vocab.pkl --merges tiny_stories_merges.pkl \
+    --vocab-size 10000 --context-length 256 --d-model 512 --num-layers 4 \
+    --num-heads 16 --d-ff 1344 --prompt "Once upon a time" \
+    --max-new-tokens 200 --temperature 0.8 --top-p 0.9
+```
+
+The model flags must match the ones used for training.
+
+**5. Compare runs.**
+
+```sh
+uv run python cs336_basics/plot_runs.py runs/* --out curves.png
+uv run python sweep.py --lrs 1e-4 3e-4 1e-3 --steps 2000 --prefix sw1 \
+    --train-data train.npy --val-data val.npy --vocab-size 10000
+```
